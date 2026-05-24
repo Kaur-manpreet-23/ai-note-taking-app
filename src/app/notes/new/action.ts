@@ -1,33 +1,47 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { prisma } from "../../../lib/prisma"; 
+import { getSessionUserId } from "../../../lib/auth"; 
 
-import { getSessionUserId } from "../../../lib/auth";
-import { prisma } from "../../../lib/prisma";
+export type ActionState = {
+  error: string | null;
+};
 
 export async function createNote(
+  _prevState: ActionState,
   formData: FormData
-): Promise<void> {
+): Promise<ActionState> {
   const userId = await getSessionUserId();
-
+  
   if (!userId) {
-    redirect("/login");
+    return { error: "Unauthorized. Please log in again." };
   }
 
   const title = String(formData.get("title") || "").trim();
   const content = String(formData.get("content") || "").trim();
 
+  // FIXED: Return an error state object instead of crashing with 'throw new Error'
   if (!title || !content) {
-    throw new Error("Title and content are required");
+    return { error: "Title and content are required" };
   }
 
-  const note = await prisma.note.create({
-    data: {
-      title,
-      content,
-      createdBy: userId,
-    },
-  });
+  let newNoteId: number;
 
-  redirect(`/notes/${note.id}`);
+  try {
+    const newNote = await prisma.note.create({
+      data: {
+        title,
+        content,
+        createdBy: userId,
+      },
+    });
+    newNoteId = newNote.id;
+  } catch (err) {
+    console.error("Database save error:", err);
+    return { error: "Failed to save note. Please try again." };
+  }
+
+  // Redirect runs safely outside the try-catch block
+  redirect(`/notes/${newNoteId}`);
 }

@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 
 import { getSessionUserId } from "../../../lib/auth";
 import { prisma } from "../../../lib/prisma";
-import { toggleLatestShareLinkStatus, updateNote } from "./action";
+import { revokeAllShareLinks, updateNote } from "./action"; 
 import { NoteEditor } from "./note-editor";
 
 type NotePageProps = {
@@ -36,7 +36,6 @@ export default async function NotePage({ params }: NotePageProps) {
   }
 
   const isOwner = userId === note.createdBy;
-
   const latestShareLink = note.shareLinks[0];
 
   const totalViews = await prisma.shareLink.aggregate({
@@ -49,8 +48,7 @@ export default async function NotePage({ params }: NotePageProps) {
   const views = totalViews._sum.viewCount || 0;
 
   const updateNoteWithId = updateNote.bind(null, note.id);
- const toggleLatestShareLinkStatusWithId =
-  toggleLatestShareLinkStatus.bind(null, note.id);
+  const revokeAllShareLinksWithId = revokeAllShareLinks.bind(null, note.id);
 
   return (
     <NoteEditor
@@ -70,9 +68,7 @@ export default async function NotePage({ params }: NotePageProps) {
           : undefined
       }
       updateNoteWithId={updateNoteWithId}
-      toggleLatestShareLinkStatusWithId={
-  toggleLatestShareLinkStatusWithId
-}
+      revokeAllShareLinksWithId={revokeAllShareLinksWithId}
     />
   );
 }

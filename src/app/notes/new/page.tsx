@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { Edit, Eye, Save, Share2, X } from "lucide-react";
+import { useState, useActionState } from "react";
+import { Eye, Save, X } from "lucide-react";
 
 import { createNote } from "./action";
 
@@ -22,7 +22,12 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 
+const initialState = {
+  error: null,
+};
+
 export default function NewNotePage() {
+  const [state, formAction, isPending] = useActionState(createNote, initialState);
   const [isDirty, setIsDirty] = useState(false);
 
   return (
@@ -69,35 +74,28 @@ export default function NewNotePage() {
         </div>
       </header>
 
-      <form action={createNote}>
+      {/* FIXED: Form now routes through formAction tracking state hook */}
+      <form action={formAction}>
         <section className="mx-auto max-w-7xl px-8 py-10">
+          
+          {/* Elegant rendering block for empty validations instead of a crash */}
+          {state?.error && (
+            <div className="mb-6 p-4 text-sm font-medium text-red-600 bg-red-50 border border-red-200 rounded-xl text-center">
+              {state.error}
+            </div>
+          )}
+
           <div className="mb-8 flex items-center justify-between">
             <div className="flex gap-4">
               <Button
-                type="button"
-                variant="outline"
-                className="border-teal-600 px-5 py-5 text-base text-teal-600"
-              >
-                <Edit size={18} /> Edit
-              </Button>
-
-              <Button
                 type="submit"
                 variant="outline"
+                disabled={isPending}
                 className="border-teal-600 px-5 py-5 text-base text-teal-600"
               >
-                <Save size={18} /> Save
+                <Save size={18} /> {isPending ? "Saving..." : "Save"}
               </Button>
             </div>
-
-            <Button
-              type="button"
-              variant="outline"
-              disabled
-              className="border-teal-600 px-5 py-5 text-base text-teal-600"
-            >
-              Revoke
-            </Button>
           </div>
 
           <Card className="min-h-[520px] rounded-2xl">
@@ -117,14 +115,6 @@ export default function NewNotePage() {
               />
             </CardContent>
           </Card>
-
-          <Button
-            type="button"
-            disabled
-            className="mt-8 w-full bg-teal-600 py-6 text-base hover:bg-teal-700"
-          >
-            <Share2 size={18} /> Share
-          </Button>
         </section>
       </form>
     </main>

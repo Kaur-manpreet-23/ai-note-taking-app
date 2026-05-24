@@ -6,10 +6,15 @@ import { redirect } from "next/navigation";
 import { getSessionUserId } from "../../../lib/auth";
 import { prisma } from "../../../lib/prisma";
 
+export type UpdateNoteState = {
+  error: string | null;
+};
+
 export async function updateNote(
   noteId: number,
+  _prevState: UpdateNoteState,
   formData: FormData
-): Promise<void> {
+): Promise<UpdateNoteState> {
   const userId = await getSessionUserId();
 
   if (!userId) {
@@ -19,37 +24,42 @@ export async function updateNote(
   const title = String(formData.get("title") || "").trim();
   const content = String(formData.get("content") || "").trim();
 
+  // FIXED: Handles empty input text gracefully without application level breaking
   if (!title || !content) {
-    throw new Error("Title and content are required");
+    return { error: "Title and content are required" };
   }
 
-  const note = await prisma.note.findUnique({
-    where: { id: noteId },
-    select: { createdBy: true },
-  });
+  try {
+    const note = await prisma.note.findUnique({
+      where: { id: noteId },
+      select: { createdBy: true },
+    });
 
-  if (!note) {
-    throw new Error("Note not found");
+    if (!note) {
+      return { error: "Note not found" };
+    }
+
+    if (note.createdBy !== userId) {
+      return { error: "You are not allowed to update this note" };
+    }
+
+    await prisma.note.update({
+      where: { id: noteId },
+      data: {
+        title,
+        content,
+      },
+    });
+  } catch (err) {
+    console.error("Note update database exception:", err);
+    return { error: "An unexpected error occurred while saving." };
   }
-
-  if (note.createdBy !== userId) {
-    throw new Error("You are not allowed to update this note");
-  }
-
-  await prisma.note.update({
-    where: { id: noteId },
-    data: {
-      title,
-      content,
-    },
-  });
 
   revalidatePath(`/notes/${noteId}`);
+  return { error: null };
 }
 
-export async function toggleLatestShareLinkStatus(
-  noteId: number
-): Promise<void> {
+export async function revokeAllShareLinks(noteId: number): Promise<void> {
   const userId = await getSessionUserId();
 
   if (!userId) {
@@ -69,19 +79,14 @@ export async function toggleLatestShareLinkStatus(
     throw new Error("You are not allowed to update this share link");
   }
 
-  const latestShareLink = await prisma.shareLink.findFirst({
-    where: { noteId },
-    orderBy: { createdAt: "desc" },
-  });
-
-  if (!latestShareLink) {
-    return;
-  }
-
-  await prisma.shareLink.update({
-    where: { id: latestShareLink.id },
+  // FIXED: Overwrites and disables ALL existing links for this note at once
+  await prisma.shareLink.updateMany({
+    where: { 
+      noteId,
+      revoked: false // Only target currently active links
+    },
     data: {
-      revoked: !latestShareLink.revoked,
+      revoked: true,
     },
   });
 
