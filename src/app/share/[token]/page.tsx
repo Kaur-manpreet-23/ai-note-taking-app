@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers"; // Added headers import
 import { Lock, X } from "lucide-react";
 import Link from "next/link";
 
@@ -32,7 +32,6 @@ function ErrorCard({ message }: { message: string }) {
   );
 }
 
-// FIXED: Atomic validation wrapper that computes everything contextually in a single transaction
 async function consumePublicView(shareLinkId: number, isOneTime: boolean) {
   const now = new Date();
 
@@ -42,7 +41,7 @@ async function consumePublicView(shareLinkId: number, isOneTime: boolean) {
       revoked: false,
       accessType: AccessType.PUBLIC,
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      ...(isOneTime ? { usedAt: null } : {}), // Will fail to match if already used
+      ...(isOneTime ? { usedAt: null } : {}),
     },
     data: {
       ...(isOneTime ? { usedAt: now } : {}),
@@ -86,6 +85,31 @@ export default async function SharePage({
     return <ErrorCard message="This share link has expired." />;
   }
 
+  // --- FIXED: BOT / PREVIEW CRAWLER PROTECTION ---
+  const reqHeaders = await headers();
+  const userAgent = (reqHeaders.get("user-agent") || "").toLowerCase();
+  
+  // List of common link preview scrapers (WhatsApp, Slack, Telegram, Discord, etc.)
+  const isBot = /whatsapp|facebookexternalhit|telegrambot|slackbot|discordbot|twitterbot|linkedinbot|embedly/i.test(userAgent);
+
+  if (isBot) {
+    // Return a bare-minimum shell with meta tags so WhatsApp gets its preview,
+    // but EXIT EARLY so database consumption logic below never touches it.
+    return (
+      <html lang="en">
+        <head>
+          <title>{link.note.title}</title>
+          <meta property="og:title" content={link.note.title} />
+          <meta property="og:description" content="Click to view this secure one-time shared note." />
+        </head>
+        <body>
+          <p>Previewing Link...</p>
+        </body>
+      </html>
+    );
+  }
+  // -----------------------------------------------
+
   const cookieStore = await cookies();
   const hasPasswordAccess = cookieStore.get(`share_access_${token}`)?.value === "true";
 
@@ -95,7 +119,6 @@ export default async function SharePage({
       return <ErrorCard message="This one-time link has already been used." />;
     }
 
-    // Atomically increment the view and track one-time use
     const consumed = await consumePublicView(link.id, link.shareType === ShareType.ONE_TIME);
     if (!consumed) {
       return <ErrorCard message="This share link is no longer accessible." />;
