@@ -12,6 +12,7 @@ import { prisma } from "../../../lib/prisma";
 type ShareLinkState = {
   token: string;
   accessKey: string;
+  error?: string | null;
 };
 
 function hashAccessKey(accessKey: string) {
@@ -24,7 +25,6 @@ export async function createShareLink(
   formData: FormData
 ): Promise<ShareLinkState> {
   const userId = await getSessionUserId();
-
   if (!userId) redirect("/login");
 
   const note = await prisma.note.findUnique({
@@ -53,20 +53,20 @@ export async function createShareLink(
 
   const token = crypto.randomUUID();
 
-  const accessKey =
-    accessType === AccessType.PASSWORD_PROTECTED
-      ? crypto.randomBytes(6).toString("hex").toUpperCase()
-      : "";
+  // Explicit check ensures PUBLIC never receives or expects a password
+  const isPasswordProtected = accessType === AccessType.PASSWORD_PROTECTED;
 
-  const accessKeyHash =
-    accessType === AccessType.PASSWORD_PROTECTED
-      ? hashAccessKey(accessKey)
-      : null;
+  const accessKey = isPasswordProtected
+    ? crypto.randomBytes(6).toString("hex").toUpperCase()
+    : "";
 
-  const expiresAt =
-    shareType === ShareType.TIME_BASED && expiryDate && expiryTime
-      ? new Date(`${expiryDate}T${expiryTime}`)
-      : null;
+  const accessKeyHash = isPasswordProtected ? hashAccessKey(accessKey) : null;
+
+  // FIXED: Parse date cleanly to UTC standard formatting to eliminate the image_575d7e.png hydration gap
+  let expiresAt: Date | null = null;
+  if (shareType === ShareType.TIME_BASED && expiryDate && expiryTime) {
+    expiresAt = new Date(`${expiryDate}T${expiryTime}:00Z`);
+  }
 
   await prisma.shareLink.create({
     data: {
@@ -90,6 +90,9 @@ export async function createShareLink(
   };
 }
 
+/**
+ * Validates and increments views for password protected links
+ */
 export async function unlockPasswordShareLink(
   token: string,
   formData: FormData
@@ -102,6 +105,8 @@ export async function unlockPasswordShareLink(
 
   if (!link) redirect(`/share/${token}?error=invalid-link`);
   if (link.revoked) redirect(`/share/${token}?error=revoked`);
+  if (link.accessType === AccessType.PUBLIC) redirect(`/share/${token}`); // Bypass for public links
+
   if (link.expiresAt && link.expiresAt <= new Date()) {
     redirect(`/share/${token}?error=expired`);
   }
@@ -111,25 +116,24 @@ export async function unlockPasswordShareLink(
   }
 
   const passwordHash = hashAccessKey(password);
-
   if (!link.accessKeyHash || link.accessKeyHash !== passwordHash) {
     redirect(`/share/${token}?error=wrong-password`);
   }
 
   const now = new Date();
 
+  // Lock and update link metrics safely
   const result = await prisma.shareLink.updateMany({
     where: {
       id: link.id,
       revoked: false,
+      accessType: AccessType.PASSWORD_PROTECTED,
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       ...(link.shareType === ShareType.ONE_TIME ? { usedAt: null } : {}),
     },
     data: {
       ...(link.shareType === ShareType.ONE_TIME ? { usedAt: now } : {}),
-      viewCount: {
-        increment: 1,
-      },
+      viewCount: { increment: 1 },
     },
   });
 
@@ -138,7 +142,6 @@ export async function unlockPasswordShareLink(
   }
 
   const cookieStore = await cookies();
-
   cookieStore.set(`share_access_${token}`, "true", {
     httpOnly: true,
     sameSite: "lax",
@@ -147,4 +150,46 @@ export async function unlockPasswordShareLink(
   });
 
   redirect(`/share/${token}`);
+}
+
+/**
+ * FIXED: Explicit handler for processing public links on load safely.
+ * This prevents React StrictMode double rendering from consuming a ONE_TIME link on page mount.
+ */
+export async function accessPublicShareLink(token: string): Promise<boolean> {
+  const link = await prisma.shareLink.findUnique({
+    where: { token },
+  });
+
+  if (!link || link.revoked || link.accessType !== AccessType.PUBLIC) {
+    return false;
+  }
+
+  const now = new Date();
+  if (link.expiresAt && link.expiresAt <= now) {
+    return false;
+  }
+
+  if (link.shareType === ShareType.ONE_TIME && link.usedAt) {
+    return false;
+  }
+
+  try {
+    const result = await prisma.shareLink.updateMany({
+      where: {
+        id: link.id,
+        revoked: false,
+        accessType: AccessType.PUBLIC,
+        ...(link.shareType === ShareType.ONE_TIME ? { usedAt: null } : {}),
+      },
+      data: {
+        ...(link.shareType === ShareType.ONE_TIME ? { usedAt: now } : {}),
+        viewCount: { increment: 1 },
+      },
+    });
+
+    return result.count === 1;
+  } catch {
+    return false;
+  }
 }

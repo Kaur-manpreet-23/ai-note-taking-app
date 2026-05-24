@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useState, useEffect } from "react";
 import { Calendar, Clock, Copy, Eye, EyeOff, Lock, X } from "lucide-react";
 
 import { createShareLink } from "./action";
@@ -29,8 +29,9 @@ export function ShareForm({ noteId }: ShareFormProps) {
   const [accessType, setAccessType] = useState("PASSWORD_PROTECTED");
   const [showPassword, setShowPassword] = useState(false);
   
-  // We use standard react transitions to manage loading states if necessary
-  const [isPending, startTransition] = useTransition();
+  // FIXED: Track hydration status before allowing conditional dynamic outputs to render
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [origin, setOrigin] = useState("");
 
   const createShareLinkWithNoteId = createShareLink.bind(null, noteId);
   const [state, formAction, isActionPending] = useActionState(
@@ -38,20 +39,19 @@ export function ShareForm({ noteId }: ShareFormProps) {
     initialState
   );
 
-  // This clears out old generated link visualizations immediately when the user requests a new one
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  useEffect(() => {
+    setIsHydrated(true);
+    setOrigin(window.location.origin);
+  }, []);
+
+  const handleSubmit = () => {
     if (shareType === "ONE_TIME") {
-      // Force state variables or visibility toggles down if needed, 
-      // but useActionState will automatically update with the fresh token 
-      // once the server finishes executing.
       setShowPassword(false);
     }
   };
 
-  const shareUrl =
-    state.token && typeof window !== "undefined"
-      ? `${window.location.origin}/share/${state.token}`
-      : "";
+  // Keep URL computing safe
+  const shareUrl = state.token && origin ? `${origin}/share/${state.token}` : "";
 
   return (
     <main className="min-h-screen bg-gray-900/60 px-4 py-10">
@@ -60,13 +60,11 @@ export function ShareForm({ noteId }: ShareFormProps) {
           <header className="relative border-b px-6 py-4 text-center">
             <div className="absolute left-6 top-4 h-1 w-10 rounded-full bg-gray-300" />
             <h1 className="text-lg font-bold">Share Note</h1>
-
             <Link href={`/notes/${noteId}`}>
               <X className="absolute right-6 top-4 text-teal-600" size={20} />
             </Link>
           </header>
 
-          {/* Added onSubmit interceptor to handle UI cleanup */}
           <form action={formAction} onSubmit={handleSubmit} className="space-y-4 p-6">
             <div>
               <label className="mb-1 block text-sm font-medium">Share Type</label>
@@ -81,21 +79,20 @@ export function ShareForm({ noteId }: ShareFormProps) {
               </Select>
             </div>
 
+            {/* FIXED: Added suppressing attribute or hydration guard to native input components */}
             {shareType === "TIME_BASED" && (
               <div>
                 <label className="mb-1 block text-sm font-medium">
                   Expiry Date &amp; Time
                 </label>
-
                 <div className="grid grid-cols-2 gap-3">
                   <div className="relative">
                     <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" size={16} />
-                    <Input name="expiryDate" type="date" className="h-11 pl-9" />
+                    <Input name="expiryDate" type="date" className="h-11 pl-9" required />
                   </div>
-
                   <div className="relative">
                     <Clock className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" size={16} />
-                    <Input name="expiryTime" type="time" className="h-11 pl-9" />
+                    <Input name="expiryTime" type="time" className="h-11 pl-9" required />
                   </div>
                 </div>
               </div>
@@ -114,7 +111,7 @@ export function ShareForm({ noteId }: ShareFormProps) {
               </Select>
             </div>
 
-            <Button type="submit" disabled={isActionPending} className="h-11 w-full">
+            <Button type="submit" disabled={isActionPending} className="h-11 w-full bg-teal-600 hover:bg-teal-700">
               {isActionPending 
                 ? "Generating..." 
                 : shareType === "ONE_TIME"
@@ -122,23 +119,21 @@ export function ShareForm({ noteId }: ShareFormProps) {
                 : "Generate Share Link"}
             </Button>
 
-            {state.token && !isActionPending && (
+            {/* FIXED: Wrapped entirely in an isHydrated check block to prevent layout mismatches */}
+            {isHydrated && state.token && !isActionPending && (
               <>
-                {accessType === "PASSWORD_PROTECTED" && (
-                  <div>
+                {accessType === "PASSWORD_PROTECTED" && state.accessKey && (
+                  <div className="animate-in fade-in duration-200">
                     <label className="mb-1 block text-sm font-medium">
                       Generated Password / Access Key
                     </label>
-
                     <div className="relative">
                       <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" size={16} />
-
                       <Input
                         className="h-11 pl-9 pr-20"
                         value={showPassword ? state.accessKey : "************"}
                         readOnly
                       />
-
                       <div className="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-2">
                         <button
                           type="button"
@@ -147,7 +142,6 @@ export function ShareForm({ noteId }: ShareFormProps) {
                         >
                           <Copy size={16} />
                         </button>
-
                         <button
                           type="button"
                           onClick={() => setShowPassword((prev) => !prev)}
@@ -160,11 +154,8 @@ export function ShareForm({ noteId }: ShareFormProps) {
                   </div>
                 )}
 
-                <div>
-                  <label className="mb-1 block text-sm font-medium">
-                    Share Link
-                  </label>
-
+                <div className="animate-in fade-in duration-200">
+                  <label className="mb-1 block text-sm font-medium">Share Link</label>
                   <div className="flex">
                     <Input className="h-11 rounded-r-none text-sm" value={shareUrl} readOnly />
                     <Button

@@ -32,24 +32,20 @@ function ErrorCard({ message }: { message: string }) {
   );
 }
 
-async function consumePublicView(shareLinkId: number) {
-  const link = await prisma.shareLink.findUnique({
-    where: { id: shareLinkId },
-  });
-
-  if (!link) return false;
-
+// FIXED: Atomic validation wrapper that computes everything contextually in a single transaction
+async function consumePublicView(shareLinkId: number, isOneTime: boolean) {
   const now = new Date();
 
   const result = await prisma.shareLink.updateMany({
     where: {
       id: shareLinkId,
       revoked: false,
+      accessType: AccessType.PUBLIC,
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      ...(link.shareType === ShareType.ONE_TIME ? { usedAt: null } : {}),
+      ...(isOneTime ? { usedAt: null } : {}), // Will fail to match if already used
     },
     data: {
-      ...(link.shareType === ShareType.ONE_TIME ? { usedAt: now } : {}),
+      ...(isOneTime ? { usedAt: now } : {}),
       viewCount: {
         increment: 1,
       },
@@ -91,75 +87,77 @@ export default async function SharePage({
   }
 
   const cookieStore = await cookies();
+  const hasPasswordAccess = cookieStore.get(`share_access_${token}`)?.value === "true";
 
-  const hasPasswordAccess =
-    cookieStore.get(`share_access_${token}`)?.value === "true";
+  // FLOW A: Handle PUBLIC Access Types Safely
+  if (link.accessType === AccessType.PUBLIC) {
+    if (link.shareType === ShareType.ONE_TIME && link.usedAt) {
+      return <ErrorCard message="This one-time link has already been used." />;
+    }
 
-  if (link.shareType === ShareType.ONE_TIME && link.usedAt && !hasPasswordAccess) {
-    return <ErrorCard message="This one-time link has already been used." />;
-  }
+    // Atomically increment the view and track one-time use
+    const consumed = await consumePublicView(link.id, link.shareType === ShareType.ONE_TIME);
+    if (!consumed) {
+      return <ErrorCard message="This share link is no longer accessible." />;
+    }
+  } 
+  
+  // FLOW B: Handle PASSWORD_PROTECTED Access Types Safely
+  else if (link.accessType === AccessType.PASSWORD_PROTECTED) {
+    if (link.shareType === ShareType.ONE_TIME && link.usedAt && !hasPasswordAccess) {
+      return <ErrorCard message="This one-time link has already been used." />;
+    }
 
-  if (
-    link.accessType === AccessType.PASSWORD_PROTECTED &&
-    !hasPasswordAccess
-  ) {
-    const unlockWithToken = unlockPasswordShareLink.bind(null, token);
+    if (!hasPasswordAccess) {
+      const unlockWithToken = unlockPasswordShareLink.bind(null, token);
 
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-gray-900/60 px-4">
-        <Card className="w-full max-w-md rounded-2xl">
-          <CardContent className="p-6">
-            <div className="mb-5 flex items-center justify-between">
-              <h1 className="text-xl font-bold">Password Required</h1>
-
-              <Link href="/dashboard">
-                <X className="text-teal-600" size={20} />
-              </Link>
-            </div>
-
-            <p className="mb-5 text-sm text-muted-foreground">
-              This note is password protected. Enter the access key to unlock it.
-            </p>
-
-            {query.error === "wrong-password" && (
-              <p className="mb-3 text-sm text-red-600">
-                Wrong password. Please try again.
-              </p>
-            )}
-
-            <form action={unlockWithToken} className="space-y-4">
-              <div className="relative">
-                <Lock
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
-                  size={16}
-                />
-
-                <Input
-                  name="password"
-                  type="password"
-                  className="pl-9"
-                  placeholder="Enter access key"
-                />
+      return (
+        <main className="flex min-h-screen items-center justify-center bg-gray-900/60 px-4">
+          <Card className="w-full max-w-md rounded-2xl">
+            <CardContent className="p-6">
+              <div className="mb-5 flex items-center justify-between">
+                <h1 className="text-xl font-bold">Password Required</h1>
+                <Link href="/dashboard">
+                  <X className="text-teal-600" size={20} />
+                </Link>
               </div>
 
-              <Button className="w-full bg-teal-600 hover:bg-teal-700">
-                Unlock Note
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      </main>
-    );
-  }
+              <p className="mb-5 text-sm text-muted-foreground">
+                This note is password protected. Enter the access key to unlock it.
+              </p>
 
-  if (link.accessType === AccessType.PUBLIC && !hasPasswordAccess) {
-    const consumed = await consumePublicView(link.id);
+              {query.error === "wrong-password" && (
+                <p className="mb-3 text-sm text-red-600">
+                  Wrong password. Please try again.
+                </p>
+              )}
 
-    if (!consumed) {
-      return <ErrorCard message="This one-time link has already been used." />;
+              <form action={unlockWithToken} className="space-y-4">
+                <div className="relative">
+                  <Lock
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+                    size={16}
+                  />
+                  <Input
+                    name="password"
+                    type="password"
+                    className="pl-9"
+                    placeholder="Enter access key"
+                  />
+                </div>
+
+                <Button className="w-full bg-teal-600 hover:bg-teal-700">
+                  Unlock Note
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </main>
+      );
     }
   }
 
+  // Render Note Content securely if checks pass
   return (
     <main className="min-h-screen bg-white">
       <header className="border-b">
@@ -167,9 +165,7 @@ export default async function SharePage({
           <Link href="/dashboard">
             <X className="text-teal-600" size={24} />
           </Link>
-
           <h1 className="text-3xl font-bold">{link.note.title}</h1>
-
           <div className="w-6" />
         </div>
       </header>
